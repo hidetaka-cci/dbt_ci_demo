@@ -1,14 +1,23 @@
+# Copied from ~/.dbt/profiles.yml (dbt init), then adjusted for Slim CI.
 dbt_ci_demo:
-  target: ci
   outputs:
+    dev:
+      type: duckdb
+      path: dev.duckdb
+      threads: 1
+
     prod:
       type: duckdb
       path: prod.duckdb
-      threads: 2
+      threads: 4
+
+    # Added for PR Slim CI: write to ci.duckdb, read prod.duckdb via attach.
     ci:
       type: duckdb
       path: ci.duckdb
-      threads: 2
+      threads: 4
       attach:
         - path: prod.duckdb
           read_only: true
+
+  target: dev

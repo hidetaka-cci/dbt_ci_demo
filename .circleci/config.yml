@@ -1,5 +1,8 @@
 version: 2.1
 
+# profiles.yml = ~/.dbt/profiles.yml (dbt init) copied into the repo, plus `ci` for Slim CI.
+# Always pass --profiles-dir . and an explicit --target (default in profiles is `dev`).
+
 commands:
   setup_dbt:
     steps:
@@ -25,6 +28,7 @@ jobs:
           name: dbt debug
           command: dbt debug --profiles-dir . --target prod
       - run:
+          # prod = init-era warehouse target; artifact for PR Slim CI attach/defer
           name: dbt build (full refresh)
           command: dbt build --full-refresh --profiles-dir . --target prod
       - run:
@@ -53,13 +57,15 @@ jobs:
           name: Slim CI or full fallback
           command: |
             if [ -f .dbt-artifacts/manifest.json ] && [ -f .dbt-artifacts/prod.duckdb ]; then
+              # ci target (added on top of init profiles) attaches prod.duckdb read-only
               cp .dbt-artifacts/prod.duckdb ./prod.duckdb
               dbt build --profiles-dir . --target ci \
                 --select state:modified+ \
                 --defer --state .dbt-artifacts
             else
-              echo "warehouse cache miss; full build"
-              dbt build --profiles-dir . --target ci
+              # No warehouse to attach; use init default `dev` (no attach)
+              echo "warehouse cache miss; full build with target=dev"
+              dbt build --profiles-dir . --target dev
             fi
 
 workflows:
