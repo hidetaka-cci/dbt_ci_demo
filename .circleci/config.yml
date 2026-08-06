@@ -2,20 +2,54 @@ version: 2.1
 
 # profiles.yml = ~/.dbt/profiles.yml (dbt init) copied into the repo, plus `ci` for Slim CI.
 # Always pass --profiles-dir . and an explicit --target (default in profiles is `dev`).
+# Deps: uv (pyproject.toml + uv.lock). dbt-to-junit converts run_results.json → JUnit XML.
 
 commands:
   setup_dbt:
     steps:
       - restore_cache:
           keys:
-            - dbt-deps-v1-{{ checksum "requirements.txt" }}
+            - uv-v1-{{ checksum "uv.lock" }}
       - run:
-          name: Install dbt
-          command: pip install --user -r requirements.txt
+          name: Install uv
+          command: curl -LsSf https://astral.sh/uv/install.sh | sh
+      - run:
+          name: Install dependencies
+          command: |
+            export PATH="$HOME/.local/bin:$PATH"
+            uv sync --frozen
       - save_cache:
-          key: dbt-deps-v1-{{ checksum "requirements.txt" }}
+          key: uv-v1-{{ checksum "uv.lock" }}
           paths:
-            - ~/.local
+            - ~/.cache/uv
+            - .venv
+
+  publish_junit:
+    steps:
+      - run:
+          name: Convert dbt results to JUnit XML
+          when: always
+          command: |
+            export PATH="$HOME/.local/bin:$PATH"
+            mkdir -p test-results
+            if [ ! -f target/run_results.json ]; then
+              echo "No run_results.json; skipping JUnit conversion"
+              exit 0
+            fi
+            # dbt-to-junit exits 1 when tests failed but still writes XML — that is OK here.
+            set +e
+            uv run dbt-to-junit --input target/run_results.json --output test-results/junit.xml
+            status=$?
+            set -e
+            if [ ! -f test-results/junit.xml ]; then
+              echo "JUnit conversion failed (exit=$status)"
+              exit 1
+            fi
+            echo "Wrote test-results/junit.xml (converter exit=$status)"
+      - store_test_results:
+          path: test-results
+      - store_artifacts:
+          path: test-results
 
 jobs:
   build_main:
@@ -26,11 +60,16 @@ jobs:
       - setup_dbt
       - run:
           name: dbt debug
-          command: dbt debug --profiles-dir . --target prod
+          command: |
+            export PATH="$HOME/.local/bin:$PATH"
+            uv run dbt debug --profiles-dir . --target prod
       - run:
           # prod = init-era warehouse target; artifact for PR Slim CI attach/defer
           name: dbt build (full refresh)
-          command: dbt build --full-refresh --profiles-dir . --target prod
+          command: |
+            export PATH="$HOME/.local/bin:$PATH"
+            uv run dbt build --full-refresh --profiles-dir . --target prod
+      - publish_junit
       - run:
           name: Stage warehouse artifacts
           command: |
@@ -56,17 +95,19 @@ jobs:
       - run:
           name: Slim CI or full fallback
           command: |
+            export PATH="$HOME/.local/bin:$PATH"
             if [ -f .dbt-artifacts/manifest.json ] && [ -f .dbt-artifacts/prod.duckdb ]; then
               # ci target (added on top of init profiles) attaches prod.duckdb read-only
               cp .dbt-artifacts/prod.duckdb ./prod.duckdb
-              dbt build --profiles-dir . --target ci \
+              uv run dbt build --profiles-dir . --target ci \
                 --select state:modified+ \
                 --defer --state .dbt-artifacts
             else
               # No warehouse to attach; use init default `dev` (no attach)
               echo "warehouse cache miss; full build with target=dev"
-              dbt build --profiles-dir . --target dev
+              uv run dbt build --profiles-dir . --target dev
             fi
+      - publish_junit
 
 workflows:
   dbt-ci:
