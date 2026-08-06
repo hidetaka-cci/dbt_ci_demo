@@ -1,0 +1,14 @@
+dbt_ci_demo:
+  target: ci
+  outputs:
+    prod:
+      type: duckdb
+      path: prod.duckdb
+      threads: 2
+    ci:
+      type: duckdb
+      path: ci.duckdb
+      threads: 2
+      attach:
+        - path: prod.duckdb
+          read_only: true

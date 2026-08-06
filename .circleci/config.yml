@@ -1,0 +1,75 @@
+version: 2.1
+
+commands:
+  setup_dbt:
+    steps:
+      - restore_cache:
+          keys:
+            - dbt-deps-v1-{{ checksum "requirements.txt" }}
+      - run:
+          name: Install dbt
+          command: pip install --user -r requirements.txt
+      - save_cache:
+          key: dbt-deps-v1-{{ checksum "requirements.txt" }}
+          paths:
+            - ~/.local
+
+jobs:
+  build_main:
+    docker:
+      - image: cimg/python:3.11
+    steps:
+      - checkout
+      - setup_dbt
+      - run:
+          name: dbt debug
+          command: dbt debug --profiles-dir . --target prod
+      - run:
+          name: dbt build (full refresh)
+          command: dbt build --full-refresh --profiles-dir . --target prod
+      - run:
+          name: Stage warehouse artifacts
+          command: |
+            mkdir -p .dbt-artifacts
+            cp target/manifest.json .dbt-artifacts/
+            cp prod.duckdb .dbt-artifacts/
+      - save_cache:
+          key: dbt-warehouse-v1-main-{{ .Revision }}
+          paths:
+            - .dbt-artifacts
+      - store_artifacts:
+          path: .dbt-artifacts
+
+  build_pr:
+    docker:
+      - image: cimg/python:3.11
+    steps:
+      - checkout
+      - setup_dbt
+      - restore_cache:
+          keys:
+            - dbt-warehouse-v1-main-
+      - run:
+          name: Slim CI or full fallback
+          command: |
+            if [ -f .dbt-artifacts/manifest.json ] && [ -f .dbt-artifacts/prod.duckdb ]; then
+              cp .dbt-artifacts/prod.duckdb ./prod.duckdb
+              dbt build --profiles-dir . --target ci \
+                --select state:modified+ \
+                --defer --state .dbt-artifacts
+            else
+              echo "warehouse cache miss; full build"
+              dbt build --profiles-dir . --target ci
+            fi
+
+workflows:
+  dbt-ci:
+    jobs:
+      - build_main:
+          filters:
+            branches:
+              only: main
+      - build_pr:
+          filters:
+            branches:
+              ignore: main
